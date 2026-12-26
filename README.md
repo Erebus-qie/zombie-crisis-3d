@@ -7,7 +7,9 @@ three.js 渲染，所有模型、贴图、音效全部由程序生成，没有�
 
 ## 怎么玩
 
-**双击 `dist/zombie-crisis-3d.html`** 即可，单文件、不用联网、不用装任何东西（推荐 Chrome / Edge）。
+**在线试玩**：<https://erebus-qie.github.io/zombie-crisis-3d/>（单人模式；联机需要自建服务器，见下文）。
+
+**离线游玩**：**双击 `dist/zombie-crisis-3d.html`** 即可，单文件、不用联网、不用装任何东西（推荐 Chrome / Edge）。
 `index.html` 是开发入口，依赖同目录的 `dist/game.js`。
 
 | 按键 | 作用 |
