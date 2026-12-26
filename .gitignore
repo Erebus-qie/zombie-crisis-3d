@@ -1,0 +1,7 @@
+node_modules/
+.box-agent-scratch/
+*.log
+
+# 本机联机服务器信息（公网 IP / 访问口令），不要提交
+server-access.txt
+play-*.url

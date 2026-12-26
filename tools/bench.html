@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>联机连通性测试</title>
+<style>
+  body { margin: 0; padding: 18px; background: #0d1117; color: #e6edf3; font: 15px/1.6 "Microsoft YaHei", "PingFang SC", sans-serif; }
+  h2 { margin: 0 0 6px; } p { color: #9aa4af; margin: 0 0 14px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  button, input, select { font: inherit; color: #e6edf3; background: #21262d; border: 1px solid #3a424c; border-radius: 6px; padding: 7px 12px; }
+  button { cursor: pointer; } button:disabled { opacity: .4; cursor: not-allowed; }
+  #code { width: 90px; text-align: center; letter-spacing: 5px; text-transform: uppercase; } #n { width: 60px; }
+  #status { min-height: 24px; color: #f2c94c; margin-bottom: 10px; }
+  table { border-collapse: collapse; width: 100%; max-width: 720px; } th, td { border-bottom: 1px solid #2a3038; padding: 5px 8px; text-align: left; }
+  .ok { color: #56d364; } .fail { color: #ff7b72; } #sum { margin-top: 12px; font-weight: 700; }
+</style>
+</head>
+<body>
+<h2>联机连通性测试</h2>
+<p>两台设备（或两个标签页）都打开本页：一台"创建房间"，另一台输入房间号"加入"。房主选模式后点"开始测试"，两边都会列出每次连接的结果。</p>
+<div class="row"><button id="host">创建房间</button><input id="code" maxlength="4" placeholder="房间号"><button id="join">加入</button></div>
+<div id="status"></div>
+<div class="row">
+  <label>模式</label>
+  <select id="mode"><option value="turn">STUN + TURN（游戏默认）</option><option value="stun">只用 STUN</option><option value="relay">强制走 TURN 中继</option></select>
+  <label>次数</label><input id="n" type="number" value="10" min="1" max="50">
+  <button id="run" disabled>开始测试</button>
+</div>
+<table><thead><tr><th>#</th><th>结果</th><th>耗时</th><th>本端候选</th><th>对端候选</th><th>协议</th></tr></thead><tbody id="tb"></tbody></table>
+<div id="sum"></div>
+<script>
+const $ = id => document.getElementById(id);
+const key = new URLSearchParams(location.search).get('key') || '';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let ws = null, role = null, room = '', ice = null, pc = null, cur = -1, token = '';
+const results = [];
+const status = t => { $('status').textContent = t; };
+const send = o => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+const closePc = () => { if (pc) { try { pc.close(); } catch (e) { /* ignore */ } pc = null; } };
+
+async function loadIce() {
+  const r = await fetch(`/ice?room=${room}${token ? '&token=' + encodeURIComponent(token) : ''}${key ? '&key=' + encodeURIComponent(key) : ''}`, { cache: 'no-store' });
+  if (!r.ok) throw new Error('无法获取 ICE 配置');
+  ice = await r.json();
+}
+function iceFor(mode) {
+  const stun = ice.iceServers[0], turn = ice.iceServers[1];
+  if (mode === 'stun') return { iceServers: [stun], iceTransportPolicy: 'all' };
+  if (mode === 'relay') return { iceServers: turn ? [stun, turn] : [stun], iceTransportPolicy: turn ? 'relay' : 'all' };
+  return { iceServers: ice.iceServers, iceTransportPolicy: 'all' };
+}
+async function pathInfo(p) {
+  const st = await p.getStats(), c = new Map();
+  let pair = null;
+  st.forEach(r => {
+    if (r.type === 'local-candidate' || r.type === 'remote-candidate') c.set(r.id, r);
+    if (r.type === 'candidate-pair' && (r.state === 'succeeded' || r.nominated) && (!pair || r.nominated)) pair = r;
+  });
+  if (!pair) return null;
+  const l = c.get(pair.localCandidateId), r = c.get(pair.remoteCandidateId);
+  return { local: l ? l.candidateType : '?', remote: r ? r.candidateType : '?', protocol: l ? l.protocol : '?' };
+}
+function render() {
+  $('tb').innerHTML = results.map(r => `<tr><td>${r.i + 1}</td><td class="${r.ok ? 'ok' : 'fail'}">${r.ok ? '成功' : '失败'}</td><td>${r.ms} ms</td><td>${r.local}</td><td>${r.remote}</td><td>${r.protocol}</td></tr>`).join('');
+  const ok = results.filter(r => r.ok), rate = results.length ? Math.round(ok.length / results.length * 100) : 0;
+  const ms = ok.map(r => r.ms).sort((a, b) => a - b), med = ms.length ? ms[Math.floor(ms.length / 2)] : '-';
+  const via = {}; ok.forEach(r => { const k = r.local === 'relay' || r.remote === 'relay' ? 'TURN 中继' : (r.local === 'host' && r.remote === 'host') ? '直连' : 'STUN 穿透'; via[k] = (via[k] || 0) + 1; });
+  $('sum').textContent = results.length ? `共 ${results.length} 次，成功 ${ok.length} 次（${rate}%），成功时中位耗时 ${med} ms` + (ok.length ? `；路径：${Object.entries(via).map(([k, v]) => k + ' ' + v).join('，')}` : '') : '';
+}
+
+// 房主：发起第 i 次连接；对端应答后双方各记一次结果
+function attempt(i, mode) {
+  return new Promise(res => {
+    const t0 = performance.now(), cfg = iceFor(mode);
+    let finished = false;
+    const timer = setTimeout(() => finish(false), 10000);
+    async function finish(ok) {
+      if (finished) return; finished = true; clearTimeout(timer);
+      const ms = Math.round(performance.now() - t0), p = pc ? await pathInfo(pc).catch(() => null) : null;
+      closePc();
+      res({ i, ok, ms, ...(p || { local: '-', remote: '-', protocol: '-' }) });
+    }
+    closePc(); pc = new RTCPeerConnection(cfg); cur = i;
+    const ch = pc.createDataChannel('bench');
+    ch.onopen = () => ch.send('ping');
+    // 收到对端的 pong：双向数据已通。回一个 bye，让对端确认我们收到了，再各自关闭
+    ch.onmessage = e => { if (e.data === 'pong') { try { ch.send('bye'); } catch (err) { /* ignore */ } finish(true); } };
+    pc.onicecandidate = e => { if (e.candidate) send({ cand: e.candidate, n: i }); };
+    pc.onconnectionstatechange = () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) finish(false); };
+    pc.createOffer().then(o => pc.setLocalDescription(o)).then(() => send({ sdp: pc.localDescription, n: i, mode })).catch(() => finish(false));
+  });
+}
+async function onOffer(m) {
+  if (m.sdp.type !== 'offer') return;
+  const t0 = performance.now(), cfg = iceFor(m.mode || 'turn');
+  let finished = false, byeTimer = null;
+  const timer = setTimeout(() => finish(false), 10000);
+  async function finish(ok) {
+    if (finished) return; finished = true; clearTimeout(timer); clearTimeout(byeTimer);
+    const ms = Math.round(performance.now() - t0), p = pc ? await pathInfo(pc).catch(() => null) : null;
+    closePc();
+    results.push({ i: m.n, ok, ms, ...(p || { local: '-', remote: '-', protocol: '-' }) }); render();
+  }
+  closePc(); pc = new RTCPeerConnection(cfg); cur = m.n;
+  // 收到 ping 回 pong；然后等房主的 bye（说明它收到了 pong）再关闭。回包立刻关闭会被一起丢掉，那是测试页自己的"假失败"。
+  pc.ondatachannel = e => {
+    e.channel.onmessage = ev => {
+      if (ev.data === 'ping') { e.channel.send('pong'); byeTimer = setTimeout(() => finish(true), 1500); }
+      else if (ev.data === 'bye') finish(true);
+    };
+  };
+  pc.onicecandidate = e => { if (e.candidate) send({ cand: e.candidate, n: m.n }); };
+  pc.onconnectionstatechange = () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) finish(false); };
+  try { await pc.setRemoteDescription(m.sdp); const a = await pc.createAnswer(); await pc.setLocalDescription(a); send({ sdp: pc.localDescription, n: m.n }); }
+  catch (e) { finish(false); }
+}
+function connect(r, code) {
+  role = r; room = code;
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?role=${r}&room=${encodeURIComponent(code)}${key ? '&key=' + key : ''}`);
+  ws.onmessage = async e => {
+    const m = JSON.parse(e.data);
+    if (m.sys === 'room') { room = m.code; token = typeof m.token === 'string' ? m.token : ''; status(r === 'host' ? `房间号：${room}，等待对端加入…` : `已加入 ${room}，等待房主开始…`); if (r === 'guest') await loadIce(); }
+    else if (m.sys === 'joined') { status('对端已加入，可以测试'); await loadIce(); $('run').disabled = false; }
+    else if (m.sys === 'gone' || m.sys === 'error' || m.sys === 'full') { status(m.msg || '对端已离开'); $('run').disabled = true; }
+    else if (m.sdp && Number.isInteger(m.n) && m.n >= 0 && m.n < 10000) {
+      if (m.sdp.type === 'answer') { if (pc && m.n === cur) { try { await pc.setRemoteDescription(m.sdp); } catch (e) { /* 过期应答 */ } } }   // 房主：收下对端的应答
+      else await onOffer(m);                                                                                                              // 对端：处理房主的提议
+    }
+    else if (m.cand && pc && m.n === cur) { try { await pc.addIceCandidate(m.cand); } catch (err) { /* 过期候选 */ } }
+  };
+  ws.onclose = () => status('与服务器的连接已断开');
+  ws.onerror = () => status('无法连接服务器');
+}
+$('host').onclick = () => connect('host', '');
+$('join').onclick = () => { const c = $('code').value.trim().toUpperCase(); if (c.length >= 3) connect('guest', c); };
+async function run(mode, n) {
+  $('run').disabled = true; results.length = 0; render();
+  // 两次之间留 1.5 秒：让服务器把上一轮的中继分配释放掉。浏览器会复用刚用过的本地端口，
+  // 上一轮的分配还没释放完就复用，会撞上配额或残留会话，测出来的就不是网络的问题了。
+  for (let i = 0; i < n; i++) { results.push(await attempt(i, mode)); render(); await sleep(1500); }
+  $('run').disabled = false;
+  return results;
+}
+$('run').onclick = () => run($('mode').value, +$('n').value || 10);
+// 自动化接口
+window.bench = { connect, run, results, state: () => ({ role, room, ready: !!ice, ws: ws ? ws.readyState : 0 }) };
+</script>
+</body>
+</html>

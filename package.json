@@ -1,0 +1,22 @@
+{
+  "name": "zombie-crisis-3d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "《僵尸危机3》致敬版：浏览器 3D 第一/第三人称僵尸生存射击（three.js）",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node tests/sim.test.mjs && node tests/geom.test.mjs && node tests/server.test.mjs && node tests/mcp.test.mjs",
+    "check": "node build.mjs && node tests/sim.test.mjs && node tests/geom.test.mjs && node tests/server.test.mjs && node tests/mcp.test.mjs",
+    "start": "node server.mjs",
+    "nat-probe": "node tools/nat-probe.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.23.2",
+    "node-turn": "^0.0.6"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "three": "^0.187.0"
+  }
+}

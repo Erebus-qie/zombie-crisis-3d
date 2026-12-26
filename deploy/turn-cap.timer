@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily reset of the Zombie Crisis 3D TURN relay traffic cap
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*-*-* 00:05:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
